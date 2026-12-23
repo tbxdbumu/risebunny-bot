@@ -155,27 +155,41 @@ if (!Discord.EmbedBuilder.prototype.addField) {
    GuildPresences BİLEREK istenmiyor: r!say artık presence yoksa
    "bilinmiyor" diyor (bkz. komutlar/say.js) ve r!kullanıcıbilgi zaten
    `member.presence` üzerinden zarif düşüyor. */
+/* ── AYRICALIKLI INTENTLER KOŞULLU ────────────────────────────────────
+   GuildMembers + MessageContent, Discord'un 10.000+ kullanıcı eşiğindeki
+   incelemesinden geçmeden portalda AÇILAMAZ; açılmamışken istemek botu
+   "Used disallowed intents" ile hiç başlatmaz. Bu yüzden varsayılan
+   olarak İSTENMEZ: bot slash komutlarla ve bota @mention edilen
+   mesajlarla çalışır (mention'lar intent olmadan da okunur).
+   Onay alınırsa hostingde PRIVILEGED_INTENTS=1 tanımlamak yeterli:
+   prefix komutlar ve üye olayları (otorol, hoşgeldin, davet) geri gelir. */
+const PRIVILEGED_INTENTS = process.env.PRIVILEGED_INTENTS === "1";
+const intents = [
+  Discord.GatewayIntentBits.Guilds,
+  Discord.GatewayIntentBits.GuildMessages,
+  /* discord-giveaways `GiveawaysManager` bu intent olmadan fırlatıyor. */
+  Discord.GatewayIntentBits.GuildMessageReactions,
+  Discord.GatewayIntentBits.GuildVoiceStates,
+  Discord.GatewayIntentBits.DirectMessages,
+  Discord.GatewayIntentBits.GuildModeration,
+  /* Davet takibi (r!davetlerim / r!davet-top / r!çekiliş-şart --davet).
+     Ayrıcalıklı DEĞİL: portalda toggle gerekmez, sadece burada istemek
+     yeterli. Öncesinde hiç istenmiyordu; invites.<id> anahtarına yazan
+     kod da yoktu (bkz. ai/davet.js). */
+  Discord.GatewayIntentBits.GuildInvites,
+  /* Yeni sistemler (tepki rol / starboard / sosyal uyarı / otomasyon).
+     Webhooks: sosyal uyarıların kendi avatar+isimle yazması ve embed
+     builder'ın "bot mesajı gibi" düzenlenmesi için. Ayrıcalıklı değil. */
+  Discord.GatewayIntentBits.GuildWebhooks
+];
+if (PRIVILEGED_INTENTS) {
+  intents.push(
+    Discord.GatewayIntentBits.GuildMembers,   // ★ ayrıcalıklı — üye olayları/rol işlemleri
+    Discord.GatewayIntentBits.MessageContent  // ★ ayrıcalıklı — r! prefix komutları
+  );
+}
 const client = new Discord.Client({
-  intents: [
-    Discord.GatewayIntentBits.Guilds,
-    Discord.GatewayIntentBits.GuildMembers,   // ★ ayrıcalıklı — üye olayları/rol işlemleri için şart
-    Discord.GatewayIntentBits.GuildMessages,
-    Discord.GatewayIntentBits.MessageContent, // ★ ayrıcalıklı — prefix komutlar için şart
-    /* discord-giveaways `GiveawaysManager` bu intent olmadan fırlatıyor. */
-    Discord.GatewayIntentBits.GuildMessageReactions,
-    Discord.GatewayIntentBits.GuildVoiceStates,
-    Discord.GatewayIntentBits.DirectMessages,
-    Discord.GatewayIntentBits.GuildModeration,
-    /* Davet takibi (r!davetlerim / r!davet-top / r!çekiliş-şart --davet).
-       Ayrıcalıklı DEĞİL: portalda toggle gerekmez, sadece burada istemek
-       yeterli. Öncesinde hiç istenmiyordu; invites.<id> anahtarına yazan
-       kod da yoktu (bkz. ai/davet.js). */
-    Discord.GatewayIntentBits.GuildInvites,
-    /* Yeni sistemler (tepki rol / starboard / sosyal uyarı / otomasyon).
-       Webhooks: sosyal uyarıların kendi avatar+isimle yazması ve embed
-       builder'ın "bot mesajı gibi" düzenlenmesi için. Ayrıcalıklı değil. */
-    Discord.GatewayIntentBits.GuildWebhooks
-  ],
+  intents,
   partials: [Discord.Partials.Channel, Discord.Partials.Message, Discord.Partials.Reaction, Discord.Partials.GuildMember, Discord.Partials.User],
   allowedMentions: { parse: ["users", "roles"], repliedUser: true }
 });
@@ -441,6 +455,42 @@ function _idIzinli(req, res, discordId) {
   }
   return true;
 }
+
+/* ── RISEBRAWL GIRIS LOGU ────────────────────────────────────────
+   APK -> site -> bot. Site `api/launcher.js` /device done oldugunda
+   buraya POST atar. Owner log kanalina embed dusulur. */
+app.post("/api/log/risebrawl", _botAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const id = String(b.discordId || "").replace(/\D/g, "").slice(0, 20);
+    const name = String(b.username || "").slice(0, 64);
+    const dev = String(b.device || "").slice(0, 48);
+    const prem = !!b.premium;
+    if (!id) return res.status(400).json({ ok: false });
+    const chId = ayar.ownerLog || process.env.OWNER_LOG_CHANNEL_ID;
+    if (chId) {
+      const ch = await client.channels.fetch(chId).catch(() => null);
+      if (ch && ch.send) {
+        const { EmbedBuilder } = require("discord.js");
+        const e = new EmbedBuilder()
+          .setColor(prem ? 0xFFC857 : 0x2A6BFF)
+          .setTitle("🎮 RiseBrawl girişi")
+          .setDescription(`**${name || "bilinmiyor"}** oyuna giriş yaptı.`)
+          .addFields(
+            { name: "Discord", value: `<@${id}>\n\`${id}\``, inline: true },
+            { name: "Rise+", value: prem ? "✅ AKTİF" : "❌ yok", inline: true },
+            { name: "Cihaz", value: `\`${dev || "-"}\``, inline: false }
+          )
+          .setTimestamp();
+        await ch.send({ embeds: [e] }).catch(() => {});
+      }
+    }
+    res.json({ ok: true });
+  } catch (e) {
+    console.error("[log/risebrawl]", e.message);
+    res.status(500).json({ ok: false });
+  }
+});
 
 app.get("/api/user/:id", _botAuth, async (req, res) => {
   try {

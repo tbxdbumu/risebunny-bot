@@ -41,13 +41,28 @@ module.exports = async message => {
      Kapatmak için Render'da RB_DEBUG=0 tanımla. */
   const IZ = process.env.RB_DEBUG !== "0";
   const iz = IZ ? (...a) => console.log("[MSG]", ...a) : () => {};
+  const icerikMetni = message.content || "";
   if (IZ) {
-    iz(`geldi guild=${message.guild?.id || "DM"} ch=${message.channel?.id} user=${message.author?.tag} icerik=${JSON.stringify(String(message.content || "").slice(0, 60))}`);
+    iz(`geldi guild=${message.guild?.id || "DM"} ch=${message.channel?.id} user=${message.author?.tag} icerik=${JSON.stringify(String(icerikMetni).slice(0, 60))}`);
+  }
+
+  /* ── Mention prefix ──────────────────────────────────────────────────
+     MessageContent intenti onaylanmadıysa normal mesajların içeriği boş
+     gelir; AMA bota @mention edilen mesajlar intent olmadan da okunur.
+     Bu yüzden `@RiseBunny afk sebep` de `r!afk sebep` gibi çalışır.
+     Mention yalnızca arkasından gerçek bir komut geldiğinde prefix sayılır;
+     sohbet amaçlı mention'a "komut yok" cevabı verilmez. */
+  const mentionPrefixler = client.user ? [`<@${client.user.id}>`, `<@!${client.user.id}>`] : [];
+  const mentionPrefix = mentionPrefixler.find(p => icerikMetni.startsWith(p)) || null;
+  let mentionKomut = null;
+  if (mentionPrefix) {
+    const ilk = icerikMetni.slice(mentionPrefix.length).trim().split(/\s+/)[0]?.toLowerCase();
+    if (ilk && komutCoz(client, ilk)) mentionKomut = ilk;
   }
 
   // 🤖 AI SOHBET SİSTEMİ (prefix gerektirmez, DM'de de çalışır)
-  // "rise <soru>" formatında tetiklenir
-  const aiCevapVerdi = await aiIsle(message, client);
+  // "rise <soru>" formatında tetiklenir; mention'lı bir komut AI'a gitmez.
+  const aiCevapVerdi = mentionKomut ? false : await aiIsle(message, client);
   if (aiCevapVerdi) { iz("AI cevap verdi, komutlar atlandi"); return; }
 
   // Normal komutlar için sunucu ve üye kontrolü
@@ -75,16 +90,21 @@ module.exports = async message => {
       console.error(`[MSG] cevap gonderilemedi (${err?.code || err?.name || "?"}): ${err?.message || err}`);
     });
 
+  /* Mention yalnızca komut içeriyorsa prefix sayılır (yukarıya bkz.). */
+  const kullanilanPrefix = icerikMetni.startsWith(prefix)
+    ? prefix
+    : (mentionKomut ? mentionPrefix : null);
+
   if (IZ) {
     let json = null;
     try { json = require("../ayarlar.json").prefix; } catch {}
-    iz(`prefix kullanilan=${JSON.stringify(prefix)} ayarlar.json=${JSON.stringify(json)} env=${JSON.stringify(process.env.PREFIX || null)} eslesme=${message.content.startsWith(prefix)}`);
+    iz(`prefix kullanilan=${JSON.stringify(kullanilanPrefix)} ayarlar.json=${JSON.stringify(json)} env=${JSON.stringify(process.env.PREFIX || null)} mention=${mentionPrefixler.length}${mentionKomut ? ` mentionKomut=${mentionKomut}` : ""}`);
   }
 
-  if (!message.content.startsWith(prefix)) return;
+  if (!kullanilanPrefix) return;
 
-  const parts = message.content.trim().split(/\s+/);
-  const command = parts[0].slice(prefix.length).toLowerCase();
+  const parts = icerikMetni.trim().split(/\s+/);
+  const command = parts[0].slice(kullanilanPrefix.length).toLowerCase();
   const params = parts.slice(1);
   const perms = typeof client.elevation === "function" ? client.elevation(message) : 0;
 
@@ -115,8 +135,19 @@ module.exports = async message => {
   if (!canonical) {
     const lang = await getLang(message.author.id);
     const { KOMUTLAR } = require("../dil/komutlar");
+    /* Yalnızca slash olarak var olan komut (örn. profil → /profile) */
+    const { slashOneri } = require("../ai/slash");
+    const slashAdres = slashOneri(command);
+    if (slashAdres) {
+      return yanitla({
+        content: lang === "en"
+          ? `This command now lives on slash commands. Use \`${slashAdres}\`.`
+          : `Bu komut artık slash komutlarında. \`${slashAdres}\` kullanın.`,
+        allowedMentions: { repliedUser: false },
+      });
+    }
     // "r!create server" gibi bosluklu yazimlarda ilk parametre de komutun parcasi olabilir
-    const fullTyped = parts.slice(0, 2).join(" ").slice(prefix.length).trim().slice(0, 60) || command;
+    const fullTyped = parts.slice(0, 2).join(" ").slice(kullanilanPrefix.length).trim().slice(0, 60) || command;
     const dashed = params.length ? `${command}-${params[0]}`.toLowerCase() : null;
     const spaced = params.length ? `${command} ${params[0]}`.toLowerCase() : null;
     let suggestion = findClosestCommand(command, client, 55);
@@ -184,6 +215,21 @@ module.exports = async message => {
   }
 
   const lang = await getLang(message.author.id);
+
+  /* SLASH_ONLY (ortam değişkeni) ile işaretlenen komutlar prefix'ten
+     çalıştırılmaz; kullanıcıya slash adresi söylenir. */
+  try {
+    const { slashZorunluMu, slashKullanimi } = require("../ai/slash");
+    if (slashZorunluMu(canonical)) {
+      const adres = slashKullanimi(canonical) || "/" + canonical;
+      return yanitla({
+        content: lang === "en"
+          ? `We've moved to slash commands. Use \`${adres}\`.`
+          : `Slash komutlarına geçtik. \`${adres}\` kullanın.`,
+        allowedMentions: { repliedUser: false },
+      });
+    }
+  } catch {}
 
   // Bakım modu (sahip hariç)
   if (message.author.id !== SAHIP_ID) {

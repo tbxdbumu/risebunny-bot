@@ -1,0 +1,4 @@
+{
+  "_aciklama": "Prefix'ten kullanildiginda CALISMAYACAK, kullaniciya slash adresi soylenecek komutlarin canonical adlari (ornek: \"afk\", \"ban\"). Bos liste = hicbir komut engellenmez; prefix calismaya devam eder.",
+  "sadeceSlash": []
+}

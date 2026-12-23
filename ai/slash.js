@@ -49,6 +49,7 @@ const {
 } = require("discord.js");
 const db = require("croxydb");
 const path = require("path");
+const { KOMUTLAR, KATEGORILER, komutBilgi } = require("../dil");
 
 /* ── Yardımcılar ──────────────────────────────────────────────────── */
 
@@ -69,25 +70,37 @@ const path = require("path");
  * oluştu" ile biter. Harita gibi davranır, üstüne sonuç yokken de güvenli
  * dönen Collection metodlarını ekler.
  */
-function coll() {
+function coll(items = []) {
   const m = new Map();
-  m.first = () => null;
-  m.last = () => null;
-  m.random = () => null;
-  m.at = () => null;
-  m.array = () => [];
-  m.map = () => [];
-  m.filter = () => coll();
-  m.find = () => null;
-  m.findIndex = () => -1;
-  m.some = () => false;
-  m.every = () => true;
-  m.reduce = (_fn, bas = undefined) => bas;
-  m.forEach = () => {};
+  for (const it of items) if (it?.id) m.set(it.id, it);
+  const dizi = () => [...m.values()];
+  m.first = () => dizi()[0] ?? null;
+  m.last = () => dizi()[dizi().length - 1] ?? null;
+  m.random = () => { const a = dizi(); return a.length ? a[Math.floor(Math.random() * a.length)] : null; };
+  m.at = (i) => dizi()[i] ?? null;
+  m.array = dizi;
+  m.map = (fn) => dizi().map(fn);
+  m.filter = (fn) => coll(dizi().filter(fn));
+  m.find = (fn) => dizi().find(fn) ?? null;
+  m.findIndex = (fn) => dizi().findIndex(fn);
+  m.some = (fn) => dizi().some(fn);
+  m.every = (fn) => dizi().every(fn);
+  m.reduce = (fn, bas) => dizi().reduce(fn, bas);
   return m;
 }
 
-function mesajTaklidi(interaction, args) {
+function mesajTaklidi(interaction, args, ek = {}) {
+  const gonder = async (payload) => {
+    const govde = typeof payload === "string" ? { content: payload } : { ...payload };
+    try {
+      if (interaction.deferred || interaction.replied) return await interaction.followUp({ ...govde, fetchReply: true });
+      return await interaction.reply({ ...govde, fetchReply: true });
+    } catch (e) {
+      console.error("[Slash] yanıt gönderilemedi:", e?.message || e);
+      return null;
+    }
+  };
+
   const sahte = {
     client: interaction.client,
     author: interaction.user,
@@ -97,7 +110,7 @@ function mesajTaklidi(interaction, args) {
     channelId: interaction.channelId,
     guildId: interaction.guildId,
     id: interaction.id,
-    content: `/${interaction.commandName} ${args.join(" ")}`.trim(),
+    content: ek.canonical ? `r!${ek.canonical} ${args.join(" ")}`.trim() : args.join(" "),
     args,
     createdAt: new Date(interaction.createdTimestamp),
     createdTimestamp: interaction.createdTimestamp,
@@ -107,26 +120,29 @@ function mesajTaklidi(interaction, args) {
     partial: false,
     type: 0,
     url: `https://discord.com/channels/${interaction.guildId}/${interaction.channelId}/${interaction.id}`,
-    mentions: { members: coll(), users: coll(), roles: coll(), channels: coll(), everyone: false },
+    mentions: {
+      members: coll(ek.members || []),
+      users: coll(ek.users || []),
+      roles: coll(ek.roles || []),
+      channels: coll(ek.channels || []),
+      everyone: false,
+      repliedUser: null,
+    },
     attachments: coll(),
     embeds: [],
     components: [],
     stickers: coll(),
     flags: { bitfield: 0, has: () => false },
+    reply: gonder,
+    answer: gonder,
+    delete: async () => {},
+    edit: async (payload) => interaction.editReply(typeof payload === "string" ? { content: payload } : payload).catch(() => null),
+    react: async () => {},
+    pin: async () => {},
+    unpin: async () => {},
+    suppressEmbeds: async () => {},
+    removeAttachments: async () => {},
   };
-
-  const gonder = async (payload) => {
-    const govde = typeof payload === "string" ? { content: payload } : { ...payload };
-    /* Geçici (`ephemeral`) yanıtlar etkileşim yoluyla gönderilmeli. */
-    if (interaction.deferred || interaction.replied) return interaction.followUp(govde);
-    return interaction.reply(govde);
-  };
-
-  sahte.channel = interaction.channel;
-  sahte.reply = gonder;
-  sahte.answer = gonder;
-  /* Bazı komutlar `message.channel.send` çağırıyor — kanal nesnesini
-     geçici olarak sarmalıyoruz ki çıktı etkileşime gitsin. */
   return sahte;
 }
 
@@ -146,8 +162,13 @@ function kanalVekili(interaction) {
           if (prop === "sendTyping") return () => Promise.resolve();
           return async (payload) => {
             const govde = typeof payload === "string" ? { content: payload } : { ...payload };
-            if (interaction.deferred || interaction.replied) return interaction.followUp(govde);
-            return interaction.reply(govde);
+            try {
+              if (interaction.deferred || interaction.replied) return await interaction.followUp({ ...govde, fetchReply: true });
+              return await interaction.reply({ ...govde, fetchReply: true });
+            } catch (e) {
+              console.error("[Slash] kanal yanıtı gönderilemedi:", e?.message || e);
+              return null;
+            }
           };
         }
         const gercek = interaction.channel;
@@ -168,9 +189,9 @@ function komutYukle(dosya) {
   }
 }
 
-/** Prefix komutunu slash etkileşimi üzerinden çalıştırır. */
-async function prefixCagir(interaction, dosya, args = []) {
-  const komut = komutYukle(dosya);
+/** Prefix komutunu (dosya adı veya komut nesnesi) slash etkileşimi üzerinden çalıştırır. */
+async function prefixCagir(interaction, hedef, args = [], ek = {}) {
+  const komut = typeof hedef === "string" ? komutYukle(hedef) : hedef;
   if (!komut?.run) {
     const msg = interaction.locale?.startsWith("tr")
       ? "Bu komut şu an kullanılamıyor."
@@ -178,13 +199,13 @@ async function prefixCagir(interaction, dosya, args = []) {
     return interaction.reply({ content: msg, ephemeral: true }).catch(() => {});
   }
 
-  const sahte = mesajTaklidi(interaction, args);
+  const sahte = mesajTaklidi(interaction, args, ek);
   sahte.channel = kanalVekili(interaction);
   /* Prefix komutları `message.args` beklemiyor; `args` dizisi ile çağrılır. */
   try {
     await komut.run(interaction.client, sahte, args);
   } catch (e) {
-    console.error(`[Slash] ${dosya} hatası:`, e?.message || e);
+    console.error(`[Slash] ${komut.help?.name || "?"} hatası:`, e?.message || e);
     const msg = interaction.locale?.startsWith("tr")
       ? "Komut çalıştırılırken hata oluştu."
       : "Something went wrong while running the command.";
@@ -274,8 +295,52 @@ const TANIMLAR = [
   },
 ];
 
+/* ── Prefix komutlarını slash'a taşıyan genel katalog ────────────────
+   Discord bir uygulamaya en fazla 100 üst düzey komut veriyor; 180+
+   komutu tek tek kaydetmek mümkün değil. Bu yüzden kalan komutlar
+   kategorilere (dil/komutlar.js → KOMUTLAR[ad].kat) göre gruplanır ve
+   her kategori `/kategori alt-komut` şeklinde kaydedilir. 25'ten büyük
+   kategoriler `/kategori-2` gibi parçalanır. Her alt komut yine aynı
+   prefix komut dosyasının run() fonksiyonunu çağırır: iş mantığı tektir. */
+const KAPSANAN = new Set(["günlük", "yardım", "dil", "seviye", "ping", "istatistik", "param"]);
+const ALT_ESLESTIRME = new Map();
+const TANIM_SLASH = {
+  "günlük": "/daily", "yardım": "/help", "dil": "/language", "seviye": "/level",
+  "ping": "/ping", "istatistik": "/stats", "param": "/balance",
+};
+/* Prefix'i olmayan, yalnızca slash olarak var olan komutlar. */
+const SADECE_SLASH = new Map([["profil", "/profile"], ["profile", "/profile"]]);
+/* SLASH_ONLY: ayarlar/slash.json -> sadeceSlash listesi veya
+   SLASH_ONLY=afk,ban ortam değişkeniyle işaretlenen komutlar prefix'ten
+   çağrılırsa çalıştırılmaz, slash adresi söylenir. */
+const SLASH_ONLY = new Set();
+try {
+  const cfg = require("../ayarlar/slash.json");
+  for (const ad of cfg.sadeceSlash || []) SLASH_ONLY.add(String(ad).toLowerCase());
+} catch {}
+for (const ad of String(process.env.SLASH_ONLY || "").split(",")) {
+  const s = ad.trim().toLowerCase();
+  if (s) SLASH_ONLY.add(s);
+}
+
+function slug(metin) {
+  const harita = { "ç": "c", "ğ": "g", "ı": "i", "ö": "o", "ş": "s", "ü": "u", "â": "a", "î": "i", "û": "u" };
+  let s = String(metin || "").toLowerCase().replace(/[çğıöşüâîû]/g, (h) => harita[h] || h);
+  s = s.normalize("NFKD").replace(/[\u0300-\u036f]/g, "");
+  s = s.replace(/[^a-z0-9-_\s]/g, " ").trim().replace(/[\s_]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
+  return (s.slice(0, 32) || "komut");
+}
+
+function kategoriAciklama(kat, lang) {
+  const k = KATEGORILER.find((x) => x.id === kat);
+  if (k) return lang === "en" ? `${k.en} commands` : `${k.tr} komutları`;
+  return lang === "en" ? "Other commands" : "Diğer komutlar";
+}
+
+function kisalt(metin, n = 100) { return String(metin || "").slice(0, n); }
+
 /** Discord'a kaydedilecek komut listesini üretir. */
-function build() {
+function build(client) {
   const out = [];
   for (const t of TANIMLAR) {
     const b = new SlashCommandBuilder()
@@ -307,6 +372,63 @@ function build() {
       );
     }
     out.push(b);
+  }
+
+  if (!client?.commands?.size) return out;
+
+  ALT_ESLESTIRME.clear();
+  const mevcutAdlar = new Set(TANIMLAR.map((t) => t.ad));
+  const gruplar = new Map();
+  for (const cmd of client.commands.values()) {
+    const canonical = String(cmd.help?.name || "").toLowerCase();
+    if (!canonical || KAPSANAN.has(canonical)) continue;
+    const kat = KOMUTLAR[canonical]?.kat || "diger";
+    if (!gruplar.has(kat)) gruplar.set(kat, []);
+    gruplar.get(kat).push(cmd);
+  }
+
+  for (const [kat, komutlar] of gruplar) {
+    komutlar.sort((a, b) => String(a.help.name).localeCompare(String(b.help.name), "tr"));
+    for (let i = 0; i < komutlar.length; i += 25) {
+      const parca = komutlar.slice(i, i + 25);
+      const parcaNo = Math.floor(i / 25);
+      let ad = slug(kat) + (parcaNo ? `-${parcaNo + 1}` : "");
+      while (mevcutAdlar.has(ad)) ad = `${ad.slice(0, 28)}-rb`;
+      mevcutAdlar.add(ad);
+
+      const b = new SlashCommandBuilder()
+        .setName(ad)
+        .setDescription(kategoriAciklama(kat, "en"))
+        .setDescriptionLocalizations({ tr: kategoriAciklama(kat, "tr") })
+        .setDMPermission(false);
+
+      const kullanilan = new Set();
+      for (const cmd of parca) {
+        const canonical = String(cmd.help.name).toLowerCase();
+        let alt = slug(KOMUTLAR[canonical]?.en || canonical);
+        while (kullanilan.has(alt)) alt = `${alt.slice(0, 27)}-2`;
+        kullanilan.add(alt);
+
+        const trBilgi = komutBilgi("tr", canonical);
+        const enBilgi = komutBilgi("en", canonical);
+        b.addSubcommand((sc) => {
+          sc.setName(alt)
+            .setDescription(kisalt(enBilgi.aciklama || `Runs the ${canonical} command.`))
+            .setDescriptionLocalizations({ tr: kisalt(trBilgi.aciklama || `${canonical} komutunu çalıştırır.`) });
+          sc.addUserOption((o) => o.setName("kullanici").setDescription("Target user")
+            .setDescriptionLocalizations({ tr: "Hedef kullanıcı" }).setRequired(false));
+          sc.addRoleOption((o) => o.setName("rol").setDescription("Target role")
+            .setDescriptionLocalizations({ tr: "Hedef rol" }).setRequired(false));
+          sc.addChannelOption((o) => o.setName("kanal").setDescription("Target channel")
+            .setDescriptionLocalizations({ tr: "Hedef kanal" }).setRequired(false));
+          sc.addStringOption((o) => o.setName("metin").setDescription("Extra arguments, exactly as after the prefix command")
+            .setDescriptionLocalizations({ tr: "Fazladan argümanlar (r!komut ... gibi aynen)" }).setRequired(false));
+          return sc;
+        });
+        ALT_ESLESTIRME.set(`${ad}|${alt}`, { canonical, komut: cmd });
+      }
+      out.push(b);
+    }
   }
   return out;
 }
@@ -371,18 +493,25 @@ async function profilIsle(interaction) {
  */
 async function isle(interaction) {
   const t = TANIMLAR.find((x) => x.ad === interaction.commandName);
-  if (!t) return false;
+  if (t) return tanimIsle(interaction, t);
+  return genelIsle(interaction);
+}
 
-  /* Onay kapısı: butonlarla aynı kural — dil seçimi ve onay butonları
-     hariç, onay verilmemişse komut çalışmaz. */
+/** Onay kapısı: onay verilmemişse komut çalışmaz. @returns işlenebilir mi */
+async function onayKapisi(interaction) {
   try {
     const { hasConsent, t: tr } = require("../dil");
     if (!hasConsent(interaction.user.id)) {
-      const L = dil(interaction);
-      await interaction.reply({ content: tr(L, "onay.gerekli"), ephemeral: true });
-      return true;
+      await interaction.reply({ content: tr(dil(interaction), "onay.gerekli"), ephemeral: true });
+      return false;
     }
   } catch {}
+  return true;
+}
+
+/** Elle tanımlanmış (TANIMLAR) slash komutları. */
+async function tanimIsle(interaction, t) {
+  if (!(await onayKapisi(interaction))) return true;
 
   if (t.ozel === "profil") {
     await profilIsle(interaction);
@@ -400,6 +529,125 @@ async function isle(interaction) {
   return true;
 }
 
+/** Elle tanımlanmış komutların yetki seviyesi (bot.js -> client.elevation ile aynı kural). */
+function yetkiSeviyesi(interaction) {
+  let lvl = 0;
+  try {
+    const m = interaction.member;
+    if (m.permissions.has(PermissionFlagsBits.ManageMessages)) lvl = 1;
+    if (m.permissions.has(PermissionFlagsBits.KickMembers)) lvl = 2;
+    if (m.permissions.has(PermissionFlagsBits.BanMembers)) lvl = 3;
+    if (m.permissions.has(PermissionFlagsBits.Administrator)) lvl = 4;
+    const { SAHIP_ID } = require("../utils");
+    if (interaction.user.id === SAHIP_ID) lvl = 5;
+  } catch {}
+  return lvl;
+}
+
+/** Kategoriden üretilen gruplardaki alt komut çağrıları. */
+async function genelIsle(interaction) {
+  let alt = null;
+  try { alt = interaction.options.getSubcommand(false) || null; } catch {}
+  if (!alt) return false;
+
+  const es = ALT_ESLESTIRME.get(`${interaction.commandName}|${alt}`);
+  if (!es) return false;
+
+  const L = ceviri(interaction);
+  const cmd = es.komut || interaction.client.commands.get(es.canonical);
+  if (!cmd) {
+    await interaction.reply({ content: L("Komut yüklenemedi.", "Command failed to load."), ephemeral: true }).catch(() => {});
+    return true;
+  }
+  if (cmd.conf?.enabled === false) {
+    let sahip = false;
+    try { const { SAHIP_ID } = require("../utils"); sahip = interaction.user.id === SAHIP_ID; } catch {}
+    if (!sahip) {
+      await interaction.reply({ content: L(`**${cmd.help.name}** şu anda kapalı!`, `**${cmd.help.name}** is currently disabled!`), ephemeral: true }).catch(() => {});
+      return true;
+    }
+  }
+  if (!interaction.guild) {
+    await interaction.reply({ content: L("Bu komut yalnızca sunucularda çalışır.", "This command only works in servers."), ephemeral: true }).catch(() => {});
+    return true;
+  }
+
+  if (!(await onayKapisi(interaction))) return true;
+
+  try {
+    const { SAHIP_ID, bakimSebebi } = require("../utils");
+    if (interaction.user.id !== SAHIP_ID) {
+      const bakim = bakimSebebi();
+      if (bakim) {
+        await interaction.reply({ content: L(`🔧 Bakım modu: ${bakim}`, `🔧 Maintenance: ${bakim}`), ephemeral: true }).catch(() => {});
+        return true;
+      }
+    }
+  } catch {}
+
+  try {
+    const k = db.fetch(`karalist_${interaction.user.id}`);
+    if (k === "aktif" || k === true) {
+      await interaction.reply({ content: L("⛔ Kara listedesin.", "⛔ You are blacklisted."), ephemeral: true }).catch(() => {});
+      return true;
+    }
+  } catch {}
+
+  const gereken = cmd.conf?.permLevel || 0;
+  if (gereken > 0) {
+    let muaf = false;
+    try {
+      const { modMuafKomut, isMod } = require("./executor");
+      muaf = modMuafKomut(cmd.help.name) && isMod(interaction.user.id);
+    } catch {}
+    if (!muaf && yetkiSeviyesi(interaction) < gereken) {
+      await interaction.reply({ content: L("❌ Bu komut için yetkin yok.", "❌ You don't have permission for this command."), ephemeral: true }).catch(() => {});
+      return true;
+    }
+  }
+
+  const args = [];
+  const ek = { canonical: es.canonical, members: [], users: [], roles: [], channels: [] };
+  const u = interaction.options.getUser("kullanici");
+  if (u) {
+    const m = (interaction.options.getMember("kullanici")) || (await interaction.guild.members.fetch(u.id).catch(() => null));
+    if (m) ek.members.push(m);
+    ek.users.push(u);
+    args.push(`<@${u.id}>`);
+  }
+  const r = interaction.options.getRole("rol");
+  if (r) { ek.roles.push(r); args.push(`<@&${r.id}>`); }
+  const c = interaction.options.getChannel("kanal");
+  if (c) { ek.channels.push(c); args.push(`<#${c.id}>`); }
+  const metin = interaction.options.getString("metin");
+  if (metin) args.push(...metin.trim().split(/\s+/).filter(Boolean));
+
+  await prefixCagir(interaction, cmd, args, ek);
+  return true;
+}
+
+/** Bir prefix komutunun slash karşılığı (varsa): "/kategori alt-komut". */
+function slashKullanimi(canonical) {
+  const c = String(canonical || "").toLowerCase();
+  if (TANIM_SLASH[c]) return TANIM_SLASH[c];
+  for (const [anahtar, es] of ALT_ESLESTIRME) {
+    if (es.canonical !== c) continue;
+    const [grup, alt] = anahtar.split("|");
+    return `/${grup} ${alt}`;
+  }
+  return null;
+}
+
+/** SLASH_ONLY ile işaretlenmiş komut mu? */
+function slashZorunluMu(canonical) {
+  return SLASH_ONLY.has(String(canonical || "").toLowerCase());
+}
+
+/** Prefix'i hiç olmayan, yalnızca slash olan komut önerisi (örn. profil → /profile). */
+function slashOneri(girdi) {
+  return SADECE_SLASH.get(String(girdi || "").toLowerCase()) || null;
+}
+
 /**
  * Komutları Discord'a kaydeder. Bot her açılışta çağırır; `.set()` eski
  * kayıtların ÜZERİNE yazdığı için stale komutlar kendiliğinden temizlenir.
@@ -407,9 +655,11 @@ async function isle(interaction) {
 async function kaydet(client) {
   if (!client?.application) return false;
   try {
-    const govde = build();
+    const govde = build(client);
     const sonuc = await client.application.commands.set(govde);
-    console.log(`[Slash] ${sonuc.size} komut kaydedildi: ${[...sonuc.values()].map((c) => "/" + c.name).join(", ")}`);
+    let altSayi = 0;
+    for (const c of sonuc.values()) altSayi += c.options?.length || 0;
+    console.log(`[Slash] ${sonuc.size} üst düzey komut (${altSayi} alt komut) kaydedildi: ${[...sonuc.values()].map((c) => "/" + c.name).join(", ")}`);
     return true;
   } catch (e) {
     console.error("[Slash] Kayıt başarısız:", e?.message || e);
@@ -417,4 +667,7 @@ async function kaydet(client) {
   }
 }
 
-module.exports = { TANIMLAR, build, isle, kaydet, prefixCagir };
+module.exports = {
+  TANIMLAR, build, isle, kaydet, prefixCagir,
+  slashKullanimi, slashZorunluMu, slashOneri,
+};
