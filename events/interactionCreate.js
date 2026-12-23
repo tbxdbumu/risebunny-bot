@@ -204,18 +204,19 @@ module.exports = async (interaction) => {
         const dilAdi = sec === "en" ? "English" : "Türkçe";
         return interaction.reply({ content: t(sec, "ortak.sunucuDilOk", { dil: dilAdi }), ephemeral: true });
       }
-      if (interaction.customId === "yardim_kategori") {
+      if (interaction.customId === "yardim_kategori" || interaction.customId === "yardim_kategori_slash") {
+        const slashModu = interaction.customId === "yardim_kategori_slash";
         const katId = interaction.values[0];
         const lang = await getLang(interaction.user.id);
         const { katAdi } = require("../dil");
         const { kategoriListesi } = require("../komutlar/yardım");
         const { PREFIX } = require("../utils");
-        const satirlar = kategoriListesi(interaction.client, lang, katId);
+        const satirlar = kategoriListesi(interaction.client, lang, katId, slashModu ? { __slash: true } : null);
         const embed = new EmbedBuilder()
           .setAuthor({ name: `${katAdi(lang, katId)}`, iconURL: interaction.client.user.displayAvatarURL() })
           .setColor("Random")
           .setDescription(satirlar.length ? satirlar.join("\n").slice(0, 3900) : "-")
-          .setFooter({ text: `RiseBunny • ${PREFIX}` })
+          .setFooter({ text: `RiseBunny • ${slashModu ? "/yardım" : PREFIX}` })
           .setTimestamp();
         return interaction.reply({ embeds: [embed], ephemeral: true }).catch(() => {});
       }

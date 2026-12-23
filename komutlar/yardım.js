@@ -5,9 +5,39 @@ const { isPremium, DESTEK, PREFIX, SAHIP_ID } = require("../utils");
 // Menüde SAHİP kategorisi artık görünür — sadece kullanan kişiye sahip satırları gösterilir
 const GIZLI = new Set(["yardim"]);
 
+/** Slash çağrısında komutun adresi (/kategori alt-komut), prefix'te r!ad. */
+function komutGosterim(message, lang, canonical) {
+  if (message?.__slash) {
+    let yol = null;
+    try { yol = (message.__slashYolu || require("../ai/slash").slashKullanimi)(canonical); } catch {}
+    if (yol) return yol;
+  }
+  return `${PREFIX}${komutAdi(lang, canonical)}`;
+}
+
+/** Slash menülerinde `r!` atıflarını temizler. */
+function aciklamaTemizle(metin) {
+  return String(metin || "").replace(/`?r!\s*/gi, "").replace(/\s{2,}/g, " ").trim();
+}
+
+/** Kullanım satırı: slash modunda komut yoluna çevrilir. */
+function kullanimGosterim(message, lang, canonical, kullanim) {
+  const kisa = String(kullanim || "").split(" | ")[0].trim();
+  if (!message?.__slash) return kisa ? `\n> \`${PREFIX}${kisa}\`` : "";
+  const yol = komutGosterim(message, lang, canonical);
+  if (!kisa) return `\n> \`${yol}\``;
+  let geri = kisa;
+  const adlar = [canonical, komutAdi("tr", canonical), komutAdi("en", canonical), komutAdi(lang, canonical)];
+  for (const ad of adlar) {
+    if (ad && geri.toLowerCase().startsWith(String(ad).toLowerCase())) { geri = geri.slice(String(ad).length).trim(); break; }
+  }
+  return `\n> \`${yol}${geri ? " " + geri : ""}\``;
+}
+
 /** Kategorideki komutları o dilde listeler. */
-function kategoriListesi(client, lang, katId) {
+function kategoriListesi(client, lang, katId, message) {
   const EN = lang === "en";
+  const SLASH = !!message?.__slash;
   const satirlar = [];
 
   /* SAHİP kategorisi: listeyi elle tutmak yerine gerçek komutlardan türet.
@@ -20,10 +50,9 @@ function kategoriListesi(client, lang, katId) {
       eklenen.add(canonical);
       const b = komutBilgi(lang, canonical);
       const kapali = cmd && cmd.conf && cmd.conf.enabled === false ? (EN ? " (disabled)" : " (kapalı)") : "";
-      const kisa = String(b.kullanim || "").split(" | ")[0].trim();
       satirlar.push(
-        `**\`${PREFIX}${komutAdi(lang, canonical)}\`**${kapali} — ${b.aciklama || "-"}` +
-        (kisa ? `\n> \`${PREFIX}${kisa}\`` : "")
+        `**\`${komutGosterim(message, lang, canonical)}\`**${kapali} — ${SLASH ? aciklamaTemizle(b.aciklama) : (b.aciklama || "-")}` +
+        kullanimGosterim(message, lang, canonical, b.kullanim)
       );
     };
     /* 1) Sahip-only komutlar (komut dosyasındaki permLevel: 5) */
@@ -44,12 +73,10 @@ function kategoriListesi(client, lang, katId) {
     if (bilgi.kat !== katId) continue;
     const cmd = client.commands.get(canonical);
     if (!cmd) continue;
-    const ad = komutAdi(lang, canonical);
     const b = komutBilgi(lang, canonical);
-    const kisa = String(b.kullanim || "").split(" | ")[0].trim();
     satirlar.push(
-      `**\`${PREFIX}${ad}\`** — ${b.aciklama || "-"}` +
-      (kisa ? `\n> \`${PREFIX}${kisa}\`` : "")
+      `**\`${komutGosterim(message, lang, canonical)}\`** — ${SLASH ? aciklamaTemizle(b.aciklama) : (b.aciklama || "-")}` +
+      kullanimGosterim(message, lang, canonical, b.kullanim)
     );
   }
   return satirlar;
@@ -59,8 +86,9 @@ function kategoriListesi(client, lang, katId) {
  * Tek komut icin detayli yardim karti.
  * r!yardim <komut>  →  aciklama + kullanim + ornek + takma adlar
  */
-function komutDetay(client, lang, katId, canonical) {
+function komutDetay(client, lang, katId, canonical, message) {
   const EN = lang === "en";
+  const SLASH = !!message?.__slash;
   const cmd = client.commands.get(canonical);
   const b = komutBilgi(lang, canonical);
   const ad = komutAdi(lang, canonical);
@@ -69,15 +97,15 @@ function komutDetay(client, lang, katId, canonical) {
   const embed = new EmbedBuilder().setColor("Random");
   const ikon = client.user?.displayAvatarURL?.() || "";
   embed.setAuthor({
-    name: `${PREFIX}${ad}`,
+    name: komutGosterim(message, lang, canonical),
     ...(/^https?:\/\//.test(ikon) ? { iconURL: ikon } : {}),
   });
-  embed.setDescription(b.aciklama || "-");
+  embed.setDescription(SLASH ? aciklamaTemizle(b.aciklama) || "-" : b.aciklama || "-");
 
   if (b.kullanim) {
-    embed.addFields({
-      name: EN ? "📋 Usage" : "📋 Kullanım",
-      value: String(b.kullanim)
+    const deger = SLASH
+      ? kullanimGosterim(message, lang, canonical, b.kullanim).replace(/^\n> /, "")
+      : String(b.kullanim)
         .split(" | ")
         /* Alt komut da ayni komutla baslamali. `embed alan ekle <ad> | <değer>`
            gibi arguman icindeki boru isareti yeni komut sanilmasin. */
@@ -90,10 +118,10 @@ function komutDetay(client, lang, katId, canonical) {
           return out;
         }, [])
         .join("\n")
-        .slice(0, 1024),
-    });
+        .slice(0, 1024);
+    embed.addFields({ name: EN ? "📋 Usage" : "📋 Kullanım", value: deger });
   }
-  if (aliases.length) {
+  if (aliases.length && !SLASH) {
     embed.addFields({
       name: EN ? "🔗 Aliases" : "🔗 Takma adlar",
       value: aliases.slice(0, 12).map((a) => `\`${PREFIX}${a}\``).join(", ").slice(0, 1024),
@@ -108,9 +136,9 @@ function komutDetay(client, lang, katId, canonical) {
       EN ? "Server Owner" : "Sunucu Sahibi", EN ? "Bot Owner" : "Bot Sahibi"][Math.min(cmd.conf.permLevel, 4)];
     embed.addFields({ name: EN ? "🔑 Permission" : "🔑 Gerekli yetki", value: seviye, inline: true });
   }
-  const footer = EN
-    ? `Type \`${PREFIX}help <category>\` to list a category`
-    : `Kategori listesi için \`${PREFIX}yardım <kategori>\` yaz`;
+  const footer = SLASH
+    ? (EN ? "Use the menu to browse categories" : "Kategori listelemek için menüyü kullan")
+    : (EN ? `Type \`${PREFIX}help <category>\` to list a category` : `Kategori listesi için \`${PREFIX}yardım <kategori>\` yaz`);
   embed.setFooter({ text: footer });
   return embed;
 }
@@ -142,6 +170,8 @@ function aiKomutListesi(lang) {
 exports.run = async (client, message, args) => {
   const lang = await getLang(message.author.id);
   const EN = lang === "en";
+  const SLASH = !!message.__slash;
+  const ONEK = SLASH ? "/" : PREFIX;
   const premiumMu = isPremium(message.author.id);
   const uyelik = premiumMu ? "💎 Premium" : (EN ? "Standard" : "Standart");
   const davet = `https://discord.com/api/oauth2/authorize?client_id=${client.user.id}&permissions=8&scope=bot%20applications.commands`;
@@ -155,12 +185,12 @@ exports.run = async (client, message, args) => {
       if (kat.id === "sahip" && message.author.id !== SAHIP_ID) {
         return message.reply(EN ? "This category is owner-only." : "Bu kategori sadece bot sahibine açıktır.").catch(() => {});
       }
-      const satirlar = kategoriListesi(client, lang, kat.id);
+      const satirlar = kategoriListesi(client, lang, kat.id, message);
       const embed = new EmbedBuilder()
         .setAuthor({ name: `${kat.emoji} ${katAdi(lang, kat.id)}`, iconURL: client.user.displayAvatarURL() })
         .setColor("Random")
         .setDescription(satirlar.length ? satirlar.join("\n").slice(0, 3900) : "-")
-        .setFooter({ text: `RiseBunny • ${PREFIX}${komutAdi(lang, "yardım")}` })
+        .setFooter({ text: `RiseBunny • ${SLASH ? "/yardım" : `${PREFIX}${komutAdi(lang, "yardım")}`}` })
         .setTimestamp();
       return message.channel.send({ embeds: [embed] }).catch(() => {});
     }
@@ -173,7 +203,7 @@ exports.run = async (client, message, args) => {
     if (eski) {
       const canonical = eski.help?.name || alt;
       const kayit = KOMUTLAR[canonical] || Object.entries(KOMUTLAR).find(([, v]) => v.en === canonical)?.[1];
-      const detay = komutDetay(client, lang, kayit?.kat || "kullanici", canonical);
+      const detay = komutDetay(client, lang, kayit?.kat || "kullanici", canonical, message);
       return message.channel.send({ embeds: [detay] }).catch(() => {});
     }
   }
@@ -192,10 +222,14 @@ exports.run = async (client, message, args) => {
     .setColor("Random")
     .setThumbnail(message.author.displayAvatarURL())
     .setDescription(
-      t(lang, "yardim.aciklama", { kullanici: `<@${message.author.id}>`, prefix: PREFIX, uyelik }) +
-      (EN
-        ? `\n\n**How to use**\n\`${PREFIX}help <category>\` — list commands in a category\n\`${PREFIX}help <command>\` — detailed help for one command`
-        : `\n\n**Nasıl kullanılır**\n\`${PREFIX}yardım <kategori>\` — kategorideki komutları listeler\n\`${PREFIX}yardım <komut>\` — tek komut için detaylı yardım`)
+      t(lang, "yardim.aciklama", { kullanici: `<@${message.author.id}>`, prefix: ONEK, uyelik }) +
+      (SLASH
+        ? (EN
+          ? `\n\n**How to use**\nPick a category from the menu below.\nEvery command also works as \`/category sub-command\`.`
+          : `\n\n**Nasıl kullanılır**\nAşağıdaki menüden kategori seç.\nHer komut ayrıca \`/kategori alt-komut\` olarak da çalışır.`)
+        : (EN
+          ? `\n\n**How to use**\n\`${PREFIX}help <category>\` — list commands in a category\n\`${PREFIX}help <command>\` — detailed help for one command`
+          : `\n\n**Nasıl kullanılır**\n\`${PREFIX}yardım <kategori>\` — kategorideki komutları listeler\n\`${PREFIX}yardım <komut>\` — tek komut için detaylı yardım`))
     )
     .addFields({
       name: `📁 ${t(lang, "yardim.kategoriler")}`,
@@ -210,7 +244,7 @@ exports.run = async (client, message, args) => {
 
   const menu = new ActionRowBuilder().addComponents(
     new StringSelectMenuBuilder()
-      .setCustomId("yardim_kategori")
+      .setCustomId(SLASH ? "yardim_kategori_slash" : "yardim_kategori")
       .setPlaceholder(EN ? "Select category..." : "Kategori seç...")
       .addOptions(menuKategoriler.slice(0, 25).map(k => ({
         label: katAdi(lang, k.id).slice(0, 90),

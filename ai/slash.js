@@ -133,6 +133,10 @@ function mesajTaklidi(interaction, args, ek = {}) {
     components: [],
     stickers: coll(),
     flags: { bitfield: 0, has: () => false },
+    /* Slash yolundan çağrıldığını komutlar bilsin (yardım menüsü r! yerine
+       slash adreslerini göstersin diye). */
+    __slash: true,
+    __slashYolu: slashKullanimi,
     reply: gonder,
     answer: gonder,
     delete: async () => {},
@@ -339,6 +343,14 @@ function kategoriAciklama(kat, lang) {
 
 function kisalt(metin, n = 100) { return String(metin || "").slice(0, n); }
 
+/** Slash açıklamalarında `r!komut` atıfları kalmasın (slash menüsünden görünür). */
+function temizAciklama(metin) {
+  return String(metin || "")
+    .replace(/`?r!\s*/gi, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 /** Discord'a kaydedilecek komut listesini üretir. */
 function build(client) {
   const out = [];
@@ -413,8 +425,8 @@ function build(client) {
         const enBilgi = komutBilgi("en", canonical);
         b.addSubcommand((sc) => {
           sc.setName(alt)
-            .setDescription(kisalt(enBilgi.aciklama || `Runs the ${canonical} command.`))
-            .setDescriptionLocalizations({ tr: kisalt(trBilgi.aciklama || `${canonical} komutunu çalıştırır.`) });
+            .setDescription(kisalt(temizAciklama(enBilgi.aciklama) || `Runs the ${canonical} command.`))
+            .setDescriptionLocalizations({ tr: kisalt(temizAciklama(trBilgi.aciklama) || `${canonical} komutunu çalıştırır.`) });
           sc.addUserOption((o) => o.setName("kullanici").setDescription("Target user")
             .setDescriptionLocalizations({ tr: "Hedef kullanıcı" }).setRequired(false));
           sc.addRoleOption((o) => o.setName("rol").setDescription("Target role")
