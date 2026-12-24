@@ -1,5 +1,5 @@
 /**
- * r!tgsil
+ * /tgsil
  * Discord tarafı: mesajı yazanın Discord hesabına bağlı Telegram hesabını ayırır.
  */
 const { getLangSync } = require("../dil");

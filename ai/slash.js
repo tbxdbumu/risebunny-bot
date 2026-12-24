@@ -297,6 +297,29 @@ const TANIMLAR = [
     ozel: "profil",
     kullaniciSecenegi: { ad: "kullanıcı", aciklama: { tr: "Profili gösterilecek kullanıcı", en: "User whose profile to show" } },
   },
+  {
+    ad: "tgbagla",
+    yerel: { tr: "tgbagla", en: "tgbagla" },
+    aciklama: { tr: "Telegram'dan aldığın kodla Discord hesabını bağla.", en: "Link your Discord account with a code from Telegram." },
+    dosya: "tgbagla.js",
+    secenek: {
+      ad: "kod",
+      aciklama: { tr: "Telegram'da /dcbagla ile gelen kod", en: "Code from /dcbagla on Telegram" },
+      zorunlu: true,
+    },
+  },
+  {
+    ad: "tgbaslat",
+    yerel: { tr: "tgbaslat", en: "tgbaslat" },
+    aciklama: { tr: "Telegram hesabını bağlamak için DM'ine kod gönder.", en: "Send a Telegram link code to your DMs." },
+    dosya: "tgbaslat.js",
+  },
+  {
+    ad: "tgsil",
+    yerel: { tr: "tgsil", en: "tgsil" },
+    aciklama: { tr: "Discord hesabına bağlı Telegram hesabını ayır.", en: "Unlink the Telegram account linked to your Discord account." },
+    dosya: "tgsil.js",
+  },
 ];
 
 /* ── Prefix komutlarını slash'a taşıyan genel katalog ────────────────
@@ -306,11 +329,12 @@ const TANIMLAR = [
    her kategori `/kategori alt-komut` şeklinde kaydedilir. 25'ten büyük
    kategoriler `/kategori-2` gibi parçalanır. Her alt komut yine aynı
    prefix komut dosyasının run() fonksiyonunu çağırır: iş mantığı tektir. */
-const KAPSANAN = new Set(["günlük", "yardım", "dil", "seviye", "ping", "istatistik", "param"]);
+const KAPSANAN = new Set(["günlük", "yardım", "dil", "seviye", "ping", "istatistik", "param", "tgbagla", "tgbaslat", "tgsil"]);
 const ALT_ESLESTIRME = new Map();
 const TANIM_SLASH = {
   "günlük": "/daily", "yardım": "/help", "dil": "/language", "seviye": "/level",
   "ping": "/ping", "istatistik": "/stats", "param": "/balance",
+  "tgbagla": "/tgbagla", "tgbaslat": "/tgbaslat", "tgsil": "/tgsil",
 };
 /* Prefix'i olmayan, yalnızca slash olarak var olan komutlar. */
 const SADECE_SLASH = new Map([["profil", "/profile"], ["profile", "/profile"]]);
@@ -365,14 +389,16 @@ function build(client) {
       .setNameLocalizations({ tr: t.yerel.tr });
 
     if (t.secenek) {
-      b.addStringOption((o) =>
-        o
-          .setName(t.secenek.ad)
+      b.addStringOption((o) => {
+        o.setName(t.secenek.ad)
           .setDescription(t.secenek.aciklama.en)
           .setDescriptionLocalizations({ tr: t.secenek.aciklama.tr })
-          .setRequired(false)
-          .addChoices(...t.secenek.secimler.map((s) => ({ name: s.en, value: s.ad, name_localizations: { tr: s.tr } })))
-      );
+          .setRequired(Boolean(t.secenek.zorunlu));
+        if (Array.isArray(t.secenek.secimler) && t.secenek.secimler.length) {
+          o.addChoices(...t.secenek.secimler.map((s) => ({ name: s.en, value: s.ad, name_localizations: { tr: s.tr } })));
+        }
+        return o;
+      });
     }
     if (t.kullaniciSecenegi) {
       b.addUserOption((o) =>
